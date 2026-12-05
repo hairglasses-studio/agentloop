@@ -51,45 +51,38 @@ go get github.com/hairglasses-studio/agentloop
 
 ## Usage
 
+Start with a fresh controller from `agentloop.NewController(budgetUSD)`.
+The caller supplies a `work` function that runs one phase and returns its
+cost, whether the evaluation passed, and any error.
+
 ```go
-c := agentloop.NewController(100.0) // $100 budget
-
-c.OnEnterEvaluate(func() error {
-    // run your evaluation step; return an error to report via OnError
-    return nil
-})
-c.OnEnterImprove(func() error {
-    // run your improvement step
-    return nil
-})
-c.OnPhaseChange(func(phase string) {
-    fmt.Println("now in phase:", phase)
-})
-c.OnError(func(state agentloop.LoopState, err error) {
-    log.Printf("callback failed in %s: %v", state, err)
-})
-
-if err := c.Start(); err != nil { // Idle -> Planning
-    log.Fatal(err)
-}
-
-for c.State() != agentloop.StateComplete {
-    // do the work for the current phase...
-    c.RecordSpend(1.25) // may force a transition into Cooldown
-
-    if c.State() == agentloop.StateCooldown {
-        // back off, then recover into Planning
-        if err := c.Start(); err != nil {
-            log.Fatal(err)
-        }
-        continue
-    }
-
-    if err := c.Advance(); err != nil {
-        break
-    }
+func run(c *agentloop.Controller, work func(agentloop.LoopState) (float64, bool, error)) error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	for {
+		phase := c.State()
+		cost, passed, err := work(phase)
+		c.RecordSpend(cost)
+		if err != nil {
+			return err
+		}
+		if c.State() == agentloop.StateCooldown {
+			return fmt.Errorf("budget cooldown after spending $%.2f", c.Progress().SpentUSD)
+		}
+		if phase == agentloop.StateEvaluating && passed {
+			return c.Complete()
+		}
+		if err := c.Advance(); err != nil {
+			return err
+		}
+	}
 }
 ```
+
+A failed evaluation advances to improvement. A budget cooldown returns control
+to the caller. The controller retains its spend, so restarting immediately
+would leave the same budget threshold in effect.
 
 See [`example/main.go`](example/main.go) for a complete runnable program
 that drives the FSM through a mock plan/execute/evaluate/improve cycle,
